@@ -1,0 +1,1097 @@
+import {
+	IExecuteFunctions,
+	INodeExecutionData,
+	INodeType,
+	INodeTypeDescription,
+	IDataObject,
+	NodeOperationError,
+	IHttpRequestMethods,
+} from 'n8n-workflow';
+
+/**
+ * 工作流管理器节点
+ * 提供批量导入导出、同步、备份恢复等功能
+ */
+export class WorkflowManager implements INodeType {
+	description: INodeTypeDescription = {
+		displayName: 'Workflow Manager',
+		name: 'workflowManager',
+		icon: 'file:workflowManager.svg',
+		group: ['transform'],
+		version: 1,
+		subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
+		description: '批量导入导出工作流、跨实例同步、备份恢复',
+		defaults: {
+			name: 'Workflow Manager',
+		},
+		inputs: ['main'],
+		outputs: ['main'],
+		credentials: [
+			{
+				name: 'n8nApi',
+				required: true,
+			},
+		],
+		properties: [
+			// 资源选择
+			{
+				displayName: '资源',
+				name: 'resource',
+				type: 'options',
+				noDataExpression: true,
+				options: [
+					{
+						name: '工作流',
+						value: 'workflow',
+					},
+				],
+				default: 'workflow',
+			},
+			// 操作选择
+			{
+				displayName: '操作',
+				name: 'operation',
+				type: 'options',
+				noDataExpression: true,
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+					},
+				},
+				options: [
+					{
+						name: '批量导出',
+						value: 'batchExport',
+						description: '批量导出多个/全部工作流',
+						action: '批量导出工作流',
+					},
+					{
+						name: '批量导入',
+						value: 'batchImport',
+						description: '批量导入多个工作流',
+						action: '批量导入工作流',
+					},
+					{
+						name: '获取全部',
+						value: 'getAll',
+						description: '获取所有工作流列表',
+						action: '获取所有工作流',
+					},
+					{
+						name: '获取单个',
+						value: 'get',
+						description: '获取单个工作流详情',
+						action: '获取单个工作流',
+					},
+					{
+						name: '创建',
+						value: 'create',
+						description: '创建新工作流',
+						action: '创建工作流',
+					},
+					{
+						name: '更新',
+						value: 'update',
+						description: '更新已有工作流',
+						action: '更新工作流',
+					},
+					{
+						name: '删除',
+						value: 'delete',
+						description: '删除工作流',
+						action: '删除工作流',
+					},
+					{
+						name: '激活',
+						value: 'activate',
+						description: '激活工作流',
+						action: '激活工作流',
+					},
+					{
+						name: '停用',
+						value: 'deactivate',
+						description: '停用工作流',
+						action: '停用工作流',
+					},
+					{
+						name: '同步',
+						value: 'sync',
+						description: '在实例之间同步工作流',
+						action: '同步工作流',
+					},
+				],
+				default: 'batchExport',
+			},
+
+			// ===================
+			// 批量导出参数
+			// ===================
+			{
+				displayName: '导出范围',
+				name: 'exportScope',
+				type: 'options',
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['batchExport'],
+					},
+				},
+				options: [
+					{
+						name: '全部工作流',
+						value: 'all',
+					},
+					{
+						name: '活跃工作流',
+						value: 'active',
+					},
+					{
+						name: '非活跃工作流',
+						value: 'inactive',
+					},
+					{
+						name: '指定工作流 ID',
+						value: 'specific',
+					},
+					{
+						name: '按标签筛选',
+						value: 'byTags',
+					},
+				],
+				default: 'all',
+				description: '选择要导出的工作流范围',
+			},
+			{
+				displayName: '工作流 ID 列表',
+				name: 'workflowIds',
+				type: 'string',
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['batchExport'],
+						exportScope: ['specific'],
+					},
+				},
+				default: '',
+				placeholder: 'id1,id2,id3',
+				description: '要导出的工作流 ID，以逗号分隔',
+			},
+			{
+				displayName: '标签',
+				name: 'tags',
+				type: 'string',
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['batchExport'],
+						exportScope: ['byTags'],
+					},
+				},
+				default: '',
+				placeholder: 'tag1,tag2',
+				description: '按标签名过滤工作流，以逗号分隔',
+			},
+			{
+				displayName: '包含凭证 ID',
+				name: 'includeCredentialIds',
+				type: 'boolean',
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['batchExport'],
+					},
+				},
+				default: true,
+				description: '是否在导出中包含凭证 ID（注意：不包含敏感数据）',
+			},
+			{
+				displayName: '输出格式',
+				name: 'outputFormat',
+				type: 'options',
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['batchExport'],
+					},
+				},
+				options: [
+					{
+						name: 'JSON 数组',
+						value: 'jsonArray',
+					},
+					{
+						name: '单独项（每个工作流一个输出项）',
+						value: 'separate',
+					},
+				],
+				default: 'jsonArray',
+				description: '导出数据的输出格式',
+			},
+
+			// ===================
+			// 批量导入参数
+			// ===================
+			{
+				displayName: '导入源',
+				name: 'importSource',
+				type: 'options',
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['batchImport'],
+					},
+				},
+				options: [
+					{
+						name: '输入数据',
+						value: 'inputData',
+						description: '从上一个节点的输入数据导入',
+					},
+					{
+						name: 'JSON 文本',
+						value: 'jsonText',
+						description: '直接输入 JSON 文本',
+					},
+				],
+				default: 'inputData',
+			},
+			{
+				displayName: 'JSON 属性名',
+				name: 'jsonPropertyName',
+				type: 'string',
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['batchImport'],
+						importSource: ['inputData'],
+					},
+				},
+				default: 'workflows',
+				description: '输入数据中包含工作流数组的属性名',
+			},
+			{
+				displayName: 'JSON 文本',
+				name: 'jsonText',
+				type: 'json',
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['batchImport'],
+						importSource: ['jsonText'],
+					},
+				},
+				default: '[]',
+				description: '包含工作流的 JSON 数组',
+			},
+			{
+				displayName: '冲突处理策略',
+				name: 'conflictStrategy',
+				type: 'options',
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['batchImport'],
+					},
+				},
+				options: [
+					{
+						name: '跳过已存在',
+						value: 'skip',
+						description: '如果工作流名称已存在，则跳过',
+					},
+					{
+						name: '覆盖已存在',
+						value: 'overwrite',
+						description: '如果工作流名称已存在，则覆盖',
+					},
+					{
+						name: '创建副本',
+						value: 'duplicate',
+						description: '始终创建新工作流（添加后缀）',
+					},
+				],
+				default: 'skip',
+				description: '当工作流名称冲突时的处理策略',
+			},
+			{
+				displayName: '导入后激活',
+				name: 'activateAfterImport',
+				type: 'boolean',
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['batchImport'],
+					},
+				},
+				default: false,
+				description: '导入后是否自动激活工作流',
+			},
+
+			// ===================
+			// 获取全部参数
+			// ===================
+			{
+				displayName: '返回全部',
+				name: 'returnAll',
+				type: 'boolean',
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['getAll'],
+					},
+				},
+				default: true,
+				description: '是否返回所有工作流，否则使用 limit 限制',
+			},
+			{
+				displayName: '限制数量',
+				name: 'limit',
+				type: 'number',
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['getAll'],
+						returnAll: [false],
+					},
+				},
+				typeOptions: {
+					minValue: 1,
+					maxValue: 250,
+				},
+				default: 50,
+				description: '返回的工作流最大数量',
+			},
+			{
+				displayName: '过滤器',
+				name: 'filters',
+				type: 'collection',
+				placeholder: '添加过滤器',
+				default: {},
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['getAll'],
+					},
+				},
+				options: [
+					{
+						displayName: '仅活跃',
+						name: 'active',
+						type: 'boolean',
+						default: false,
+						description: '仅返回活跃的工作流',
+					},
+					{
+						displayName: '标签',
+						name: 'tags',
+						type: 'string',
+						default: '',
+						description: '按标签过滤（逗号分隔）',
+					},
+				],
+			},
+
+			// ===================
+			// 获取单个参数
+			// ===================
+			{
+				displayName: '工作流 ID',
+				name: 'workflowId',
+				type: 'string',
+				required: true,
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['get', 'update', 'delete', 'activate', 'deactivate'],
+					},
+				},
+				default: '',
+				description: '工作流的 ID',
+			},
+
+			// ===================
+			// 创建/更新参数
+			// ===================
+			{
+				displayName: '工作流数据',
+				name: 'workflowData',
+				type: 'json',
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['create', 'update'],
+					},
+				},
+				default: '{}',
+				description: '工作流的 JSON 数据',
+			},
+
+			// ===================
+			// 同步参数
+			// ===================
+			{
+				displayName: '目标实例 URL',
+				name: 'targetUrl',
+				type: 'string',
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['sync'],
+					},
+				},
+				default: '',
+				placeholder: 'https://target-n8n-instance.com',
+				description: '目标 n8n 实例的 URL',
+				required: true,
+			},
+			{
+				displayName: '目标 API Key',
+				name: 'targetApiKey',
+				type: 'string',
+				typeOptions: {
+					password: true,
+				},
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['sync'],
+					},
+				},
+				default: '',
+				description: '目标 n8n 实例的 API Key',
+				required: true,
+			},
+			{
+				displayName: '同步方向',
+				name: 'syncDirection',
+				type: 'options',
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['sync'],
+					},
+				},
+				options: [
+					{
+						name: '推送到目标',
+						value: 'push',
+						description: '将本地工作流推送到目标实例',
+					},
+					{
+						name: '从目标拉取',
+						value: 'pull',
+						description: '从目标实例拉取工作流',
+					},
+					{
+						name: '双向同步',
+						value: 'bidirectional',
+						description: '双向同步（以较新版本为准）',
+					},
+				],
+				default: 'push',
+			},
+			{
+				displayName: '同步范围',
+				name: 'syncScope',
+				type: 'options',
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['sync'],
+					},
+				},
+				options: [
+					{
+						name: '全部工作流',
+						value: 'all',
+					},
+					{
+						name: '仅活跃工作流',
+						value: 'active',
+					},
+					{
+						name: '指定工作流',
+						value: 'specific',
+					},
+				],
+				default: 'all',
+			},
+			{
+				displayName: '工作流 ID 列表',
+				name: 'syncWorkflowIds',
+				type: 'string',
+				displayOptions: {
+					show: {
+						resource: ['workflow'],
+						operation: ['sync'],
+						syncScope: ['specific'],
+					},
+				},
+				default: '',
+				placeholder: 'id1,id2,id3',
+				description: '要同步的工作流 ID，以逗号分隔',
+			},
+		],
+	};
+
+	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
+		const items = this.getInputData();
+		const returnData: INodeExecutionData[] = [];
+		const resource = this.getNodeParameter('resource', 0) as string;
+		const operation = this.getNodeParameter('operation', 0) as string;
+
+		// 获取凭证
+		const credentials = await this.getCredentials('n8nApi');
+		const baseUrl = (credentials.baseUrl as string).replace(/\/$/, '');
+		const apiKey = credentials.apiKey as string;
+
+		// API 请求辅助函数
+		const makeApiRequest = async (
+			method: IHttpRequestMethods,
+			endpoint: string,
+			body?: any,
+			qs?: IDataObject,
+			customBaseUrl?: string,
+			customApiKey?: string
+		): Promise<any> => {
+			const options: any = {
+				method,
+				url: `${customBaseUrl || baseUrl}/api/v1${endpoint}`,
+				headers: {
+					'X-N8N-API-KEY': customApiKey || apiKey,
+					'Content-Type': 'application/json',
+				},
+				json: true,
+			};
+
+			if (body) {
+				options.body = body;
+			}
+
+			if (qs) {
+				options.qs = qs;
+			}
+
+			return this.helpers.request(options);
+		};
+
+		// 获取所有工作流（处理分页）
+		const getAllWorkflows = async (
+			customBaseUrl?: string,
+			customApiKey?: string
+		): Promise<any[]> => {
+			const allWorkflows: any[] = [];
+			let cursor: string | undefined;
+			const limit = 100;
+
+			do {
+				const qs: IDataObject = { limit };
+				if (cursor) {
+					qs.cursor = cursor;
+				}
+
+				const response = await makeApiRequest(
+					'GET',
+					'/workflows',
+					undefined,
+					qs,
+					customBaseUrl,
+					customApiKey
+				);
+
+				if (response.data) {
+					allWorkflows.push(...response.data);
+				}
+
+				cursor = response.nextCursor;
+			} while (cursor);
+
+			return allWorkflows;
+		};
+
+		// 获取工作流详情
+		const getWorkflowDetails = async (
+			workflowId: string,
+			customBaseUrl?: string,
+			customApiKey?: string
+		): Promise<any> => {
+			return makeApiRequest('GET', `/workflows/${workflowId}`, undefined, undefined, customBaseUrl, customApiKey);
+		};
+
+		// 创建工作流
+		const createWorkflow = async (
+			workflowData: any,
+			customBaseUrl?: string,
+			customApiKey?: string
+		): Promise<any> => {
+			return makeApiRequest('POST', '/workflows', workflowData, undefined, customBaseUrl, customApiKey);
+		};
+
+		// 更新工作流
+		const updateWorkflow = async (
+			workflowId: string,
+			workflowData: any,
+			customBaseUrl?: string,
+			customApiKey?: string
+		): Promise<any> => {
+			return makeApiRequest('PUT', `/workflows/${workflowId}`, workflowData, undefined, customBaseUrl, customApiKey);
+		};
+
+		// 处理工作流资源
+		if (resource === 'workflow') {
+			// ===== 批量导出 =====
+			if (operation === 'batchExport') {
+				const exportScope = this.getNodeParameter('exportScope', 0) as string;
+				const includeCredentialIds = this.getNodeParameter('includeCredentialIds', 0) as boolean;
+				const outputFormat = this.getNodeParameter('outputFormat', 0) as string;
+
+				let workflows = await getAllWorkflows();
+				const workflowsWithDetails: any[] = [];
+
+				// 根据范围筛选
+				if (exportScope === 'active') {
+					workflows = workflows.filter((w) => w.active === true);
+				} else if (exportScope === 'inactive') {
+					workflows = workflows.filter((w) => w.active === false);
+				} else if (exportScope === 'specific') {
+					const workflowIdsStr = this.getNodeParameter('workflowIds', 0) as string;
+					const workflowIds = workflowIdsStr.split(',').map((id) => id.trim());
+					workflows = workflows.filter((w) => workflowIds.includes(w.id));
+				} else if (exportScope === 'byTags') {
+					const tagsStr = this.getNodeParameter('tags', 0) as string;
+					const filterTags = tagsStr.split(',').map((t) => t.trim().toLowerCase());
+					workflows = workflows.filter((w) => {
+						if (!w.tags || !Array.isArray(w.tags)) return false;
+						const workflowTags = w.tags.map((t: any) => 
+							(typeof t === 'string' ? t : t.name || '').toLowerCase()
+						);
+						return filterTags.some((ft) => workflowTags.includes(ft));
+					});
+				}
+
+				// 获取每个工作流的详细信息
+				for (const workflow of workflows) {
+					try {
+						const details = await getWorkflowDetails(workflow.id);
+						
+						// 如果不包含凭证 ID，则移除
+						if (!includeCredentialIds && details.nodes) {
+							details.nodes = details.nodes.map((node: any) => {
+								if (node.credentials) {
+									const cleanedCredentials: any = {};
+									for (const key of Object.keys(node.credentials)) {
+										cleanedCredentials[key] = { name: node.credentials[key].name };
+									}
+									node.credentials = cleanedCredentials;
+								}
+								return node;
+							});
+						}
+
+						workflowsWithDetails.push(details);
+					} catch (error) {
+						// 如果获取单个工作流失败，记录错误但继续
+						workflowsWithDetails.push({
+							...workflow,
+							error: `Failed to get details: ${(error as Error).message}`,
+						});
+					}
+				}
+
+				// 根据输出格式返回
+				if (outputFormat === 'separate') {
+					for (const workflow of workflowsWithDetails) {
+						returnData.push({
+							json: workflow,
+						});
+					}
+				} else {
+					returnData.push({
+						json: {
+							workflows: workflowsWithDetails,
+							exportedAt: new Date().toISOString(),
+							totalCount: workflowsWithDetails.length,
+						},
+					});
+				}
+			}
+
+			// ===== 批量导入 =====
+			else if (operation === 'batchImport') {
+				const importSource = this.getNodeParameter('importSource', 0) as string;
+				const conflictStrategy = this.getNodeParameter('conflictStrategy', 0) as string;
+				const activateAfterImport = this.getNodeParameter('activateAfterImport', 0) as boolean;
+
+				let workflowsToImport: any[] = [];
+
+				// 获取要导入的工作流数据
+				if (importSource === 'inputData') {
+					const jsonPropertyName = this.getNodeParameter('jsonPropertyName', 0) as string;
+					
+					for (const item of items) {
+						const data = item.json[jsonPropertyName];
+						if (Array.isArray(data)) {
+							workflowsToImport.push(...data);
+						} else if (data && typeof data === 'object') {
+							workflowsToImport.push(data);
+						}
+					}
+				} else {
+					const jsonText = this.getNodeParameter('jsonText', 0) as string;
+					try {
+						const parsed = JSON.parse(jsonText);
+						workflowsToImport = Array.isArray(parsed) ? parsed : [parsed];
+					} catch (error) {
+						throw new NodeOperationError(this.getNode(), `无效的 JSON 格式: ${(error as Error).message}`);
+					}
+				}
+
+				// 获取现有工作流列表用于冲突检测
+				const existingWorkflows = await getAllWorkflows();
+				const existingNameMap = new Map<string, any>();
+				existingWorkflows.forEach((w) => existingNameMap.set(w.name, w));
+
+				// 导入结果
+				const importResults: any[] = [];
+
+				for (const workflow of workflowsToImport) {
+					const originalName = workflow.name;
+					const result: any = {
+						originalName,
+						status: 'pending',
+					};
+
+					try {
+						// 检查冲突
+						const existingWorkflow = existingNameMap.get(originalName);
+
+						if (existingWorkflow) {
+							if (conflictStrategy === 'skip') {
+								result.status = 'skipped';
+								result.reason = '工作流名称已存在';
+								result.existingId = existingWorkflow.id;
+								importResults.push(result);
+								continue;
+							} else if (conflictStrategy === 'overwrite') {
+								// 更新现有工作流
+								const updateData = { ...workflow };
+								delete updateData.id;
+								delete updateData.createdAt;
+								delete updateData.updatedAt;
+								
+								const updated = await updateWorkflow(existingWorkflow.id, updateData);
+								
+								// 激活
+								if (activateAfterImport && !updated.active) {
+									await makeApiRequest('POST', `/workflows/${updated.id}/activate`);
+								}
+
+								result.status = 'updated';
+								result.workflowId = updated.id;
+								importResults.push(result);
+								continue;
+							} else if (conflictStrategy === 'duplicate') {
+								// 添加后缀创建副本
+								let counter = 1;
+								let newName = `${originalName} (${counter})`;
+								while (existingNameMap.has(newName)) {
+									counter++;
+									newName = `${originalName} (${counter})`;
+								}
+								workflow.name = newName;
+							}
+						}
+
+						// 创建新工作流
+						const createData = { ...workflow };
+						delete createData.id;
+						delete createData.createdAt;
+						delete createData.updatedAt;
+
+						const created = await createWorkflow(createData);
+
+						// 激活
+						if (activateAfterImport && !created.active) {
+							try {
+								await makeApiRequest('POST', `/workflows/${created.id}/activate`);
+							} catch (_activateError) {
+								// 激活失败不影响导入结果
+							}
+						}
+
+						result.status = 'created';
+						result.workflowId = created.id;
+						result.name = created.name;
+
+						// 更新已存在工作流映射
+						existingNameMap.set(created.name, created);
+					} catch (error) {
+						result.status = 'failed';
+						result.error = (error as Error).message;
+					}
+
+					importResults.push(result);
+				}
+
+				returnData.push({
+					json: {
+						importResults,
+						totalImported: importResults.filter((r) => r.status === 'created' || r.status === 'updated').length,
+						totalSkipped: importResults.filter((r) => r.status === 'skipped').length,
+						totalFailed: importResults.filter((r) => r.status === 'failed').length,
+						importedAt: new Date().toISOString(),
+					},
+				});
+			}
+
+			// ===== 获取全部 =====
+			else if (operation === 'getAll') {
+				const returnAll = this.getNodeParameter('returnAll', 0) as boolean;
+				const filters = this.getNodeParameter('filters', 0) as IDataObject;
+
+				let workflows = await getAllWorkflows();
+
+				// 应用过滤器
+				if (filters.active === true) {
+					workflows = workflows.filter((w) => w.active === true);
+				}
+
+				if (filters.tags) {
+					const filterTags = (filters.tags as string).split(',').map((t) => t.trim().toLowerCase());
+					workflows = workflows.filter((w) => {
+						if (!w.tags || !Array.isArray(w.tags)) return false;
+						const workflowTags = w.tags.map((t: any) => 
+							(typeof t === 'string' ? t : t.name || '').toLowerCase()
+						);
+						return filterTags.some((ft) => workflowTags.includes(ft));
+					});
+				}
+
+				// 限制数量
+				if (!returnAll) {
+					const limit = this.getNodeParameter('limit', 0) as number;
+					workflows = workflows.slice(0, limit);
+				}
+
+				for (const workflow of workflows) {
+					returnData.push({
+						json: workflow,
+					});
+				}
+			}
+
+			// ===== 获取单个 =====
+			else if (operation === 'get') {
+				const workflowId = this.getNodeParameter('workflowId', 0) as string;
+				const workflow = await getWorkflowDetails(workflowId);
+
+				returnData.push({
+					json: workflow,
+				});
+			}
+
+			// ===== 创建 =====
+			else if (operation === 'create') {
+				const workflowDataStr = this.getNodeParameter('workflowData', 0) as string;
+				let workflowData: any;
+
+				try {
+					workflowData = JSON.parse(workflowDataStr);
+				} catch (error) {
+					throw new NodeOperationError(this.getNode(), `无效的 JSON 格式: ${(error as Error).message}`);
+				}
+
+				const created = await createWorkflow(workflowData);
+
+				returnData.push({
+					json: created,
+				});
+			}
+
+			// ===== 更新 =====
+			else if (operation === 'update') {
+				const workflowId = this.getNodeParameter('workflowId', 0) as string;
+				const workflowDataStr = this.getNodeParameter('workflowData', 0) as string;
+				let workflowData: any;
+
+				try {
+					workflowData = JSON.parse(workflowDataStr);
+				} catch (error) {
+					throw new NodeOperationError(this.getNode(), `无效的 JSON 格式: ${(error as Error).message}`);
+				}
+
+				const updated = await updateWorkflow(workflowId, workflowData);
+
+				returnData.push({
+					json: updated,
+				});
+			}
+
+			// ===== 删除 =====
+			else if (operation === 'delete') {
+				const workflowId = this.getNodeParameter('workflowId', 0) as string;
+				await makeApiRequest('DELETE', `/workflows/${workflowId}`);
+
+				returnData.push({
+					json: {
+						success: true,
+						workflowId,
+						deletedAt: new Date().toISOString(),
+					},
+				});
+			}
+
+			// ===== 激活 =====
+			else if (operation === 'activate') {
+				const workflowId = this.getNodeParameter('workflowId', 0) as string;
+				const activated = await makeApiRequest('POST', `/workflows/${workflowId}/activate`);
+
+				returnData.push({
+					json: activated,
+				});
+			}
+
+			// ===== 停用 =====
+			else if (operation === 'deactivate') {
+				const workflowId = this.getNodeParameter('workflowId', 0) as string;
+				const deactivated = await makeApiRequest('POST', `/workflows/${workflowId}/deactivate`);
+
+				returnData.push({
+					json: deactivated,
+				});
+			}
+
+			// ===== 同步 =====
+			else if (operation === 'sync') {
+				const targetUrl = (this.getNodeParameter('targetUrl', 0) as string).replace(/\/$/, '');
+				const targetApiKey = this.getNodeParameter('targetApiKey', 0) as string;
+				const syncDirection = this.getNodeParameter('syncDirection', 0) as string;
+				const syncScope = this.getNodeParameter('syncScope', 0) as string;
+
+				const syncResults: any[] = [];
+
+				// 获取源和目标的工作流
+				let sourceWorkflows = await getAllWorkflows();
+				const targetWorkflows = await getAllWorkflows(targetUrl, targetApiKey);
+
+				// 根据范围筛选
+				if (syncScope === 'active') {
+					sourceWorkflows = sourceWorkflows.filter((w) => w.active === true);
+				} else if (syncScope === 'specific') {
+					const workflowIdsStr = this.getNodeParameter('syncWorkflowIds', 0) as string;
+					const workflowIds = workflowIdsStr.split(',').map((id) => id.trim());
+					sourceWorkflows = sourceWorkflows.filter((w) => workflowIds.includes(w.id));
+				}
+
+				// 创建名称映射
+				const targetNameMap = new Map<string, any>();
+				targetWorkflows.forEach((w) => targetNameMap.set(w.name, w));
+
+				const sourceNameMap = new Map<string, any>();
+				sourceWorkflows.forEach((w) => sourceNameMap.set(w.name, w));
+
+				// 推送到目标
+				if (syncDirection === 'push' || syncDirection === 'bidirectional') {
+					for (const sourceWorkflow of sourceWorkflows) {
+						const result: any = {
+							name: sourceWorkflow.name,
+							direction: 'push',
+							status: 'pending',
+						};
+
+						try {
+							const sourceDetails = await getWorkflowDetails(sourceWorkflow.id);
+							const targetWorkflow = targetNameMap.get(sourceWorkflow.name);
+
+							if (targetWorkflow) {
+								// 更新目标
+								const updateData = { ...sourceDetails };
+								delete updateData.id;
+								delete updateData.createdAt;
+								delete updateData.updatedAt;
+
+								await updateWorkflow(targetWorkflow.id, updateData, targetUrl, targetApiKey);
+								result.status = 'updated';
+								result.targetId = targetWorkflow.id;
+							} else {
+								// 创建新的
+								const createData = { ...sourceDetails };
+								delete createData.id;
+								delete createData.createdAt;
+								delete createData.updatedAt;
+
+								const created = await createWorkflow(createData, targetUrl, targetApiKey);
+								result.status = 'created';
+								result.targetId = created.id;
+							}
+						} catch (error) {
+							result.status = 'failed';
+							result.error = (error as Error).message;
+						}
+
+						syncResults.push(result);
+					}
+				}
+
+				// 从目标拉取
+				if (syncDirection === 'pull' || syncDirection === 'bidirectional') {
+					for (const targetWorkflow of targetWorkflows) {
+						// 双向同步时跳过已处理的
+						if (syncDirection === 'bidirectional' && sourceNameMap.has(targetWorkflow.name)) {
+							continue;
+						}
+
+						const result: any = {
+							name: targetWorkflow.name,
+							direction: 'pull',
+							status: 'pending',
+						};
+
+						try {
+							const targetDetails = await getWorkflowDetails(targetWorkflow.id, targetUrl, targetApiKey);
+							const sourceWorkflow = sourceNameMap.get(targetWorkflow.name);
+
+							if (sourceWorkflow) {
+								// 更新本地
+								const updateData = { ...targetDetails };
+								delete updateData.id;
+								delete updateData.createdAt;
+								delete updateData.updatedAt;
+
+								await updateWorkflow(sourceWorkflow.id, updateData);
+								result.status = 'updated';
+								result.sourceId = sourceWorkflow.id;
+							} else {
+								// 创建新的
+								const createData = { ...targetDetails };
+								delete createData.id;
+								delete createData.createdAt;
+								delete createData.updatedAt;
+
+								const created = await createWorkflow(createData);
+								result.status = 'created';
+								result.sourceId = created.id;
+							}
+						} catch (error) {
+							result.status = 'failed';
+							result.error = (error as Error).message;
+						}
+
+						syncResults.push(result);
+					}
+				}
+
+				returnData.push({
+					json: {
+						syncResults,
+						totalSynced: syncResults.filter((r) => r.status === 'created' || r.status === 'updated').length,
+						totalFailed: syncResults.filter((r) => r.status === 'failed').length,
+						syncedAt: new Date().toISOString(),
+					},
+				});
+			}
+		}
+
+		return [returnData];
+	}
+}

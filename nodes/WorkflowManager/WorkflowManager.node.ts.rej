@@ -1,0 +1,21 @@
+***************
+*** 742,743
+- 					const parsed = JSON.parse(jsonText);
+- 					workflowsToImport = Array.isArray(parsed) ? parsed : [parsed];
+--- 742,757 -----
++ 					const parsed = JSON.parse(jsonText);
++ 					
++ 					// 智能识别导入格式
++ 					if (Array.isArray(parsed)) {
++ 						// 直接是工作流数组
++ 						workflowsToImport = parsed;
++ 					} else if (parsed && typeof parsed === 'object') {
++ 						// 检查是否是导出格式 { workflows: [...], exportedAt: ..., totalCount: ... }
++ 						if (Array.isArray(parsed.workflows)) {
++ 							workflowsToImport = parsed.workflows;
++ 						} else {
++ 							// 单个工作流对象
++ 							workflowsToImport = [parsed];
++ 						}
++ 					} else {
++ 						throw new NodeOperationError(this.getNode(), 'JSON 必须是工作流对象或数组');
